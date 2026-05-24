@@ -33,16 +33,18 @@ const Login = ({ setIsLoggedIn }) => {
     }
 
     else {
+
       setError("Invalid credentials")
     }
 
-  } catch (err) {
+  } catch (error) {
 
-    console.log(err)
+    console.log(error)
 
     setError("Server error")
   }
 }
+
   return (
 
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-950 via-black to-slate-900 p-6">

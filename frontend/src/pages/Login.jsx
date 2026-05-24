@@ -13,7 +13,7 @@ const Login = ({ setIsLoggedIn }) => {
   try {
 
     const response = await axios.post(
-      "http://127.0.0.1:8000/login",
+      `${import.meta.env.VITE_API_URL}/login`,
       {
         email,
         password,

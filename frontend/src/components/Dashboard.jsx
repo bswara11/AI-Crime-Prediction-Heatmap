@@ -26,8 +26,9 @@ const Dashboard = () => {
   const fetchStats = async () => {
     try {
       const response = await axios.get(
-        "http://127.0.0.1:8000/stats"
-      )
+        `${import.meta.env.VITE_API_URL}/crimes`
+)
+      
 
       setStats(response.data)
 

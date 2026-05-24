@@ -23,7 +23,8 @@ const Login = ({ setIsLoggedIn }) => {
     console.log(response.data)
 
     if (response.data.success === true) {
-
+        console.log("LOGIN SUCCESS")
+        console.log(response.data)
       localStorage.setItem(
         "token",
         response.data.token

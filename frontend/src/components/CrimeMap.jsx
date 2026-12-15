@@ -1,387 +1,307 @@
-import { useEffect, useState } from "react"
-
+import { useEffect, useMemo, useState } from "react";
 import {
   MapContainer,
   TileLayer,
   Popup,
   useMap,
   CircleMarker,
-} from "react-leaflet"
+} from "react-leaflet";
+import axios from "axios";
+import L from "leaflet";
+import "leaflet.heat";
 
-import axios from "axios"
-import L from "leaflet"
-import "leaflet.heat"
+const API_BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
-const Heatmap = ({ points }) => {
-
-  const map = useMap()
+function MapViewport({ crimes }) {
+  const map = useMap();
 
   useEffect(() => {
+    const bounds = crimes.map((crime) => [
+      Number(crime.lat),
+      Number(crime.lng),
+    ]);
 
-    const heatLayer = L.heatLayer(points, {
-      radius: 25,
-      blur: 20,
-      maxZoom: 17,
-    })
+    // Leaflet sometimes initializes before its parent has its final size.
+    let frameId;
+    let attempts = 0;
+    const resizeAndFit = () => {
+      map.invalidateSize({ pan: false });
+      const size = map.getSize();
 
-    heatLayer.addTo(map)
+      if ((!size.x || !size.y) && attempts < 10) {
+        attempts += 1;
+        frameId = requestAnimationFrame(resizeAndFit);
+        return;
+      }
+
+      if (!size.x || !size.y || bounds.length === 0) return;
+
+      if (bounds.length === 1) {
+        map.setView(bounds[0], 13);
+      } else {
+        map.fitBounds(bounds, {
+          padding: [48, 48],
+          maxZoom: 13,
+          animate: false,
+        });
+      }
+    };
+
+    frameId = requestAnimationFrame(resizeAndFit);
+
+    const container = map.getContainer();
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => map.invalidateSize({ pan: false }))
+        : null;
+
+    observer?.observe(container);
 
     return () => {
-      map.removeLayer(heatLayer)
-    }
+      if (frameId) cancelAnimationFrame(frameId);
+      observer?.disconnect();
+    };
+  }, [crimes, map]);
 
-  }, [map, points])
+  return null;
+}
 
-  return null
+function Heatmap({ points }) {
+  const map = useMap();
+
+  useEffect(() => {
+    let heatLayer = null;
+    let frameId = null;
+    let attempts = 0;
+
+    const addHeatLayerWhenReady = () => {
+      map.invalidateSize({ pan: false });
+      const size = map.getSize();
+
+      // Do not initialize leaflet.heat against a zero-width/height canvas.
+      if ((!size.x || !size.y) && attempts < 10) {
+        attempts += 1;
+        frameId = requestAnimationFrame(addHeatLayerWhenReady);
+        return;
+      }
+
+      if (!size.x || !size.y || points.length === 0) return;
+
+      heatLayer = L.heatLayer(points, {
+        radius: 25,
+        blur: 20,
+        maxZoom: 17,
+        max: 1,
+      }).addTo(map);
+    };
+
+    frameId = requestAnimationFrame(addHeatLayerWhenReady);
+
+    return () => {
+      if (frameId) cancelAnimationFrame(frameId);
+      if (heatLayer && map.hasLayer(heatLayer)) {
+        map.removeLayer(heatLayer);
+      }
+    };
+  }, [map, points]);
+
+  return null;
 }
 
 const CrimeMap = () => {
-
-  const [crimeData, setCrimeData] = useState([])
-
-  const [selectedCrime, setSelectedCrime] = useState("All")
-
-  const [selectedLocation, setSelectedLocation] = useState("All")
-
-  const [darkMode, setDarkMode] = useState(true)
+  const [crimeData, setCrimeData] = useState([]);
+  const [selectedCrime, setSelectedCrime] = useState("All");
+  const [selectedLocation, setSelectedLocation] = useState("All");
+  const [darkMode, setDarkMode] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
-    fetchCrimeData()
-  }, [])
+    let active = true;
 
-  const fetchCrimeData = async () => {
+    const fetchCrimeData = async () => {
+      try {
+        const response = await axios.get(`${API_BASE_URL}/crimes`);
+        const records = Array.isArray(response.data) ? response.data : [];
+        if (active) {
+          setCrimeData(records);
+          setLoadError("");
+        }
+      } catch (error) {
+        console.error("Unable to load crime records:", error);
+        if (active) setLoadError("Crime records could not be loaded. Check that the backend is running.");
+      }
+    };
 
-    try {
+    fetchCrimeData();
+    return () => {
+      active = false;
+    };
+  }, []);
 
-      const response = await axios.get(
-        `${import.meta.env.VITE_API_URL}/crimes`
-)
+  const filteredCrimes = useMemo(
+    () =>
+      crimeData.filter((crime) => {
+        const matchesCrime =
+          selectedCrime === "All" || crime.crime === selectedCrime;
+        const matchesLocation =
+          selectedLocation === "All" || crime.location === selectedLocation;
+        return matchesCrime && matchesLocation;
+      }),
+    [crimeData, selectedCrime, selectedLocation]
+  );
 
-      setCrimeData(response.data)
+  // The API contract is { id, lat, lng, crime, location, intensity }.
+  // Reject missing, non-numeric, and out-of-range coordinates before Leaflet sees them.
+  const validCrimes = useMemo(
+    () =>
+      filteredCrimes.filter((crime) => {
+        if (crime.lat === null || crime.lat === undefined || crime.lat === "") return false;
+        if (crime.lng === null || crime.lng === undefined || crime.lng === "") return false;
 
-    } catch (error) {
-      console.log(error)
-    }
-  }
+        const lat = Number(crime.lat);
+        const lng = Number(crime.lng);
 
-  // Filtering
-  const filteredCrimes = crimeData.filter((crime) => {
+        return (
+          Number.isFinite(lat) &&
+          Number.isFinite(lng) &&
+          lat >= -90 &&
+          lat <= 90 &&
+          lng >= -180 &&
+          lng <= 180
+        );
+      }),
+    [filteredCrimes]
+  );
 
-    const matchesCrime =
-      selectedCrime === "All"
-      || crime.crime === selectedCrime
+  const heatmapData = useMemo(
+    () =>
+      validCrimes.map((crime) => {
+        const rawIntensity = Number(crime.intensity);
+        const intensity = Number.isFinite(rawIntensity)
+          ? Math.min(1, Math.max(0, rawIntensity))
+          : 0.5;
 
-    const matchesLocation =
-      selectedLocation === "All"
-      || crime.location === selectedLocation
+        return [Number(crime.lat), Number(crime.lng), intensity];
+      }),
+    [validCrimes]
+  );
 
-    return matchesCrime && matchesLocation
-  })
+  const crimeTypes = useMemo(
+    () => [...new Set(crimeData.map((crime) => crime.crime).filter(Boolean))].sort(),
+    [crimeData]
+  );
 
-  // Heatmap points
-  const heatmapData = filteredCrimes.map((crime) => [
-    crime.lat,
-    crime.lng,
-    crime.intensity,
-  ])
+  const locations = useMemo(
+    () => [...new Set(crimeData.map((crime) => crime.location).filter(Boolean))].sort(),
+    [crimeData]
+  );
 
   return (
-
     <div className="relative w-full h-[650px] rounded-[30px] overflow-hidden border border-white/10 shadow-2xl">
-
-      {/* Dark Mode Toggle */}
       <button
-        onClick={() => setDarkMode(!darkMode)}
-
-        className="absolute top-5 left-5 z-[1000]
-        bg-black/70 text-white px-5 py-3 rounded-2xl
-        backdrop-blur-lg border border-white/10
-        hover:scale-105 transition-all"
+        onClick={() => setDarkMode((current) => !current)}
+        className="absolute top-5 left-5 z-[1000] bg-black/80 text-white px-5 py-3 rounded-2xl backdrop-blur-lg border border-white/10 hover:scale-105 transition-all"
       >
         {darkMode ? "☀️ Light Map" : "🌙 Dark Map"}
       </button>
 
-      {/* Crime Filter */}
-      <div className="absolute top-20 left-5 z-[1000]">
-
+      <div className="absolute top-20 left-5 z-[1000] flex flex-wrap gap-2">
         <select
           value={selectedCrime}
-
-          onChange={(e) =>
-            setSelectedCrime(e.target.value)
-          }
-
-          className="bg-black/70 text-white
-          px-5 py-3 rounded-2xl
-          backdrop-blur-lg border border-white/10"
+          onChange={(event) => setSelectedCrime(event.target.value)}
+          className="bg-black/80 text-white px-4 py-3 rounded-2xl backdrop-blur-lg border border-white/10"
+          aria-label="Filter by crime type"
         >
-
-          <option value="All">
-            All Crimes
-          </option>
-
-          {
-            [...new Set(
-              crimeData.map(
-                (crime) => crime.crime
-              )
-            )].map((crimeType) => (
-
-              <option
-                key={crimeType}
-                value={crimeType}
-              >
-                {crimeType}
-              </option>
-            ))
-          }
-
+          <option value="All">All Crimes</option>
+          {crimeTypes.map((crimeType) => (
+            <option key={crimeType} value={crimeType}>{crimeType}</option>
+          ))}
         </select>
-
-      </div>
-
-      {/* Location Filter */}
-      <div className="absolute top-20 left-64 z-[1000]">
 
         <select
           value={selectedLocation}
-
-          onChange={(e) =>
-            setSelectedLocation(e.target.value)
-          }
-
-          className="bg-black/70 text-white
-          px-5 py-3 rounded-2xl
-          backdrop-blur-lg border border-white/10"
+          onChange={(event) => setSelectedLocation(event.target.value)}
+          className="bg-black/80 text-white px-4 py-3 rounded-2xl backdrop-blur-lg border border-white/10"
+          aria-label="Filter by area"
         >
-
-          <option value="All">
-            All Areas
-          </option>
-
-          {
-            [...new Set(
-              crimeData.map(
-                (crime) => crime.location
-              )
-            )].map((location) => (
-
-              <option
-                key={location}
-                value={location}
-              >
-                {location}
-              </option>
-            ))
-          }
-
+          <option value="All">All Areas</option>
+          {locations.map((location) => (
+            <option key={location} value={location}>{location}</option>
+          ))}
         </select>
-
       </div>
 
-      {/* Filter Summary */}
-      <div className="absolute top-40 left-5 z-[1000]
-      bg-black/70 backdrop-blur-lg
-      border border-white/10
-      rounded-2xl px-6 py-4 text-white">
-
-        <p className="text-sm text-slate-400">
-          Active Filters
-        </p>
-
-        <h3 className="font-bold mt-1">
-          {
-            selectedCrime === "All"
-              ? "All Crimes"
-              : selectedCrime
-          }
-        </h3>
-
-        <p className="mt-1">
-          {
-            selectedLocation === "All"
-              ? "All Areas"
-              : selectedLocation
-          }
-        </p>
-
-        <p className="mt-3 text-orange-400 font-semibold">
-          {filteredCrimes.length} hotspots found
-        </p>
-
+      <div className="absolute top-36 left-5 z-[1000] bg-black/80 backdrop-blur-lg border border-white/10 rounded-2xl px-5 py-3 text-white">
+        <p className="text-xs text-slate-400">Matching records</p>
+        <p className="font-bold text-orange-400">{validCrimes.length} mapped crimes</p>
+        {loadError && <p className="max-w-64 text-xs text-red-300 mt-2">{loadError}</p>}
       </div>
 
-      {/* Legend */}
-      <div className="absolute top-5 right-5 z-[1000]
-      bg-black/70 backdrop-blur-lg
-      border border-white/10
-      rounded-2xl p-5 w-56 text-white">
-
-        <h2 className="text-xl font-bold mb-4">
-          Crime Severity
-        </h2>
-
-        <div className="space-y-4">
-
-          <div className="flex items-center gap-3">
-
-            <div className="w-5 h-5 rounded-full bg-green-500"></div>
-
-            <span>
-              Low Risk Area
-            </span>
-
-          </div>
-
-          <div className="flex items-center gap-3">
-
-            <div className="w-5 h-5 rounded-full bg-yellow-400"></div>
-
-            <span>
-              Moderate Risk
-            </span>
-
-          </div>
-
-          <div className="flex items-center gap-3">
-
-            <div className="w-5 h-5 rounded-full bg-red-500"></div>
-
-            <span>
-              High Risk Area
-            </span>
-
-          </div>
-
+      <div className="absolute top-5 right-5 z-[1000] bg-black/80 backdrop-blur-lg border border-white/10 rounded-2xl p-4 w-48 text-white">
+        <h2 className="font-bold mb-3">Crime Severity</h2>
+        <div className="space-y-2 text-sm">
+          <div className="flex items-center gap-3"><span className="w-3 h-3 rounded-full bg-green-500" />Low risk</div>
+          <div className="flex items-center gap-3"><span className="w-3 h-3 rounded-full bg-yellow-400" />Moderate risk</div>
+          <div className="flex items-center gap-3"><span className="w-3 h-3 rounded-full bg-red-500" />High risk</div>
         </div>
-
       </div>
 
-      {/* Map */}
       <MapContainer
-        center={[19.0760, 72.8777]}
-        zoom={12}
-        scrollWheelZoom={true}
+        center={[23.5, 75]}
+        zoom={6}
+        minZoom={3}
+        maxZoom={18}
+        scrollWheelZoom
+        zoomControl
+        preferCanvas
         className="w-full h-full z-0"
       >
-
-        {/* Map Theme */}
+        <MapViewport crimes={validCrimes} />
         <TileLayer
-          attribution='&copy; OpenStreetMap contributors'
-
+          attribution='&copy; OpenStreetMap contributors &copy; CARTO'
           url={
             darkMode
               ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
               : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           }
         />
-
-        {/* Heatmap */}
         <Heatmap points={heatmapData} />
 
-        {/* Crime Markers */}
-        {
-          filteredCrimes.map((crime) => {
+        {validCrimes.map((crime, index) => {
+          const rawIntensity = Number(crime.intensity);
+          const intensity = Number.isFinite(rawIntensity)
+            ? Math.min(1, Math.max(0, rawIntensity))
+            : 0.5;
+          const color =
+            intensity > 0.7 ? "#ef4444" :
+            intensity > 0.4 ? "#facc15" : "#22c55e";
 
-            let color = "green"
-
-            if (crime.intensity > 0.7) {
-              color = "red"
-            }
-
-            else if (crime.intensity > 0.4) {
-              color = "yellow"
-            }
-
-            return (
-
-              <CircleMarker
-                key={crime.id}
-
-                center={[
-                  crime.lat,
-                  crime.lng,
-                ]}
-
-                radius={12}
-
-                pathOptions={{
-                  color: color,
-                  fillColor: color,
-                  fillOpacity: 0.7,
-                }}
-              >
-
-                <Popup>
-
-                  <div className="text-black min-w-[220px]">
-
-                    <h2 className="font-bold text-lg">
-                      🚨 {crime.crime}
-                    </h2>
-
-                    <p className="mt-2">
-
-                      <span className="font-semibold">
-                        Area:
-                      </span>
-
-                      {" "}
-                      {crime.location}
-
-                    </p>
-
-                    <p className="mt-2">
-
-                      <span className="font-semibold">
-                        Severity:
-                      </span>
-
-                      {" "}
-                      {(crime.intensity * 10).toFixed(1)}
-
-                    </p>
-
-                    <div className="mt-4 p-3 rounded-xl
-                    bg-red-100 border border-red-200">
-
-                      <p className="font-semibold text-red-700">
-                        Most Common Crime:
-                      </p>
-
-                      <p>
-                        {crime.crime}
-                      </p>
-
-                      <p className="mt-2 font-semibold text-red-700">
-                        Risk Level:
-                      </p>
-
-                      <p>
-                        {
-                          crime.intensity > 0.7
-                            ? "High Risk"
-                            : crime.intensity > 0.4
-                            ? "Moderate Risk"
-                            : "Low Risk"
-                        }
-                      </p>
-
-                    </div>
-
-                  </div>
-
-                </Popup>
-
-              </CircleMarker>
-            )
-          })
-        }
-
+          return (
+            <CircleMarker
+              key={crime.id ?? `${crime.lat}-${crime.lng}-${index}`}
+              center={[Number(crime.lat), Number(crime.lng)]}
+              radius={5}
+              pathOptions={{
+                color: "#ffffff",
+                weight: 1,
+                fillColor: color,
+                fillOpacity: 0.9,
+              }}
+            >
+              <Popup>
+                <div className="text-black min-w-[180px]">
+                  <h2 className="font-bold text-base">🚨 {crime.crime || "Crime record"}</h2>
+                  <p className="mt-2"><b>Area:</b> {crime.location || "Unknown"}</p>
+                  <p className="mt-1"><b>Severity:</b> {(intensity * 10).toFixed(1)} / 10</p>
+                  <p className="mt-1"><b>Risk:</b> {intensity > 0.7 ? "High" : intensity > 0.4 ? "Moderate" : "Low"}</p>
+                </div>
+              </Popup>
+            </CircleMarker>
+          );
+        })}
       </MapContainer>
-
     </div>
-  )
-}
+  );
+};
 
-export default CrimeMap
+export default CrimeMap;

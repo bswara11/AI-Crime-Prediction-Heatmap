@@ -8,7 +8,6 @@ import {
 } from "react-leaflet";
 import axios from "axios";
 import L from "leaflet";
-import "leaflet.heat";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
@@ -70,15 +69,18 @@ function Heatmap({ points }) {
   const map = useMap();
 
   useEffect(() => {
+    let cancelled = false;
     let heatLayer = null;
     let frameId = null;
     let attempts = 0;
 
     const addHeatLayerWhenReady = () => {
+      if (cancelled) return;
+
       map.invalidateSize({ pan: false });
       const size = map.getSize();
 
-      // Do not initialize leaflet.heat against a zero-width/height canvas.
+      // Wait for Leaflet's container to have a measurable size.
       if ((!size.x || !size.y) && attempts < 10) {
         attempts += 1;
         frameId = requestAnimationFrame(addHeatLayerWhenReady);
@@ -86,6 +88,11 @@ function Heatmap({ points }) {
       }
 
       if (!size.x || !size.y || points.length === 0) return;
+
+      if (typeof L.heatLayer !== "function") {
+        console.error("Leaflet.heat did not register L.heatLayer.");
+        return;
+      }
 
       heatLayer = L.heatLayer(points, {
         radius: 25,
@@ -95,10 +102,27 @@ function Heatmap({ points }) {
       }).addTo(map);
     };
 
-    frameId = requestAnimationFrame(addHeatLayerWhenReady);
+    const loadHeatPlugin = async () => {
+      try {
+        // leaflet.heat expects Leaflet on the browser global. Load it only
+        // after React has mounted and the Leaflet module is available.
+        if (typeof window !== "undefined") {
+          window.L = L;
+        }
+        await import("leaflet.heat");
+        if (!cancelled) {
+          frameId = requestAnimationFrame(addHeatLayerWhenReady);
+        }
+      } catch (error) {
+        console.error("Unable to initialize the crime heatmap layer:", error);
+      }
+    };
+
+    loadHeatPlugin();
 
     return () => {
-      if (frameId) cancelAnimationFrame(frameId);
+      cancelled = true;
+      if (frameId !== null) cancelAnimationFrame(frameId);
       if (heatLayer && map.hasLayer(heatLayer)) {
         map.removeLayer(heatLayer);
       }
